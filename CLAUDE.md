@@ -29,7 +29,8 @@ Keep `src/main.c` in step with esp32mac's `main/main.c`.
 Console: the runtime's (`h`) and esp32mac's: `k <hex>` tap a Mac key code
 (24 Return), `K <hex> 0|1`, `m <dx> <dy> <btn>`, `p <x> <y> <btn>` the
 pointer at a screen position, `R <model> <ram KB>`, `n` the programmer's
-interrupt switch.
+interrupt switch, `T <text>` type (`\n` Return; the US layout's keys, each
+once the Mac has taken the last).
 
 Checked on the Pi (2026-11-15, headless): the Plus (4 MB) at 100%, 60
 frames a second, to the disk icon asking for a system disk; the SE and the
