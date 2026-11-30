@@ -148,7 +148,8 @@ Images live in `~/sdlemu/mac/` (sdlmac2's and sdlmac3's too), settings in
 `build/sdlmac --help` lists the options.
 
 Keyboard: Command is the Windows/⌘ key, Option is Alt, Backspace is Delete,
-Insert is Help. The Plus keyboard has no Control, Escape or function keys.
+Insert is Help. The Plus keyboard has no Control, Escape or function keys. A gamepad
+gives keys: the d-pad or the left stick the arrow keys, A and X Space, B, Y and Start Return.
 
 ## How it works
 
