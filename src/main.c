@@ -197,7 +197,11 @@ static const uint8_t usage_to_mac[0x68] = {
     [0x5F] = K(0x59), [0x60] = K(0x5B), [0x61] = K(0x5C),                    /* keypad 7 8 9 */
     [0x62] = K(0x52),      /* keypad 0 */
     [0x63] = K(0x41),      /* keypad . */
+#ifdef __APPLE__
+    [0x64] = K(0x32),      /* Apple ISO ` ~ (left of Z) */
+#else
     [0x64] = K(0x0A),      /* non-US \ (ISO key left of Z) */
+#endif
     [0x67] = K(0x51),      /* keypad = */
 };
 
