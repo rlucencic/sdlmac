@@ -15,6 +15,7 @@
 #include "emu/log.h"
 #include "emu/console.h"
 #include "emu/emu.h"
+#include "emu/net.h"
 #include "macfiles_js.h"
 #include "mac.h"
 #include "rom_store.h"
@@ -77,9 +78,81 @@ static void every_second(void)
     }
 }
 
+/* ---- Z8530 SCC serial over TCP: Modem (ch 1) -> 2330, Printer (ch 0) -> 2331 ---- */
+static struct {
+    emu_socket_t listen, client;
+    uint16_t port;
+    bool opened;
+} s_scc_tcp[2] = {
+    { EMU_NO_SOCKET, EMU_NO_SOCKET, 2331, false },  /* Channel B: Printer */
+    { EMU_NO_SOCKET, EMU_NO_SOCKET, 2330, false },  /* Channel A: Modem */
+};
+
+static void scc_tx(int channel, uint8_t byte)
+{
+    if (channel >= 0 && channel < 2 && s_scc_tcp[channel].client != EMU_NO_SOCKET) {
+        (void)emu_net_send(s_scc_tcp[channel].client, &byte, 1);
+    }
+}
+
+static void scc_poll(void)
+{
+    for (int ch = 0; ch < 2; ch++) {
+        if (!s_scc_tcp[ch].opened) {
+            s_scc_tcp[ch].opened = true;
+            emu_socket_t fd = emu_net_listen(false, s_scc_tcp[ch].port, 1);
+            if (fd != EMU_NO_SOCKET) {
+                emu_net_nonblocking(fd);
+                s_scc_tcp[ch].listen = fd;
+            }
+        }
+        if (s_scc_tcp[ch].listen != EMU_NO_SOCKET && s_scc_tcp[ch].client == EMU_NO_SOCKET) {
+            emu_socket_t c = emu_net_accept(s_scc_tcp[ch].listen);
+            if (c != EMU_NO_SOCKET) {
+                emu_net_nonblocking(c);
+                s_scc_tcp[ch].client = c;
+            }
+        }
+        if (s_scc_tcp[ch].client != EMU_NO_SOCKET) {
+            uint8_t buf[64];
+            int n = emu_net_recv(s_scc_tcp[ch].client, buf, sizeof(buf));
+            if (n == 0 || n == -1) {
+                emu_net_close(s_scc_tcp[ch].client);
+                s_scc_tcp[ch].client = EMU_NO_SOCKET;
+            } else {
+                for (int i = 0; i < n; i++) {
+                    mac_serial_receive(ch, buf[i]);
+                }
+            }
+        }
+    }
+}
+
+static void scc_close(void)
+{
+    for (int ch = 0; ch < 2; ch++) {
+        if (s_scc_tcp[ch].client != EMU_NO_SOCKET) {
+            emu_net_close(s_scc_tcp[ch].client);
+            s_scc_tcp[ch].client = EMU_NO_SOCKET;
+        }
+        if (s_scc_tcp[ch].listen != EMU_NO_SOCKET) {
+            emu_net_close(s_scc_tcp[ch].listen);
+            s_scc_tcp[ch].listen = EMU_NO_SOCKET;
+        }
+        s_scc_tcp[ch].opened = false;
+    }
+}
+
+static void run_frame(void)
+{
+    scc_poll();
+    mac_run_frame();
+}
+
 static void shutdown(void)
 {
     every_second();
+    scc_close();
 }
 
 static void disk_ejected(int drive)
@@ -116,6 +189,7 @@ static bool start(void)
     s_cfg.pram = s_pram;
     s_cfg.pram_changed = pram_changed;
     s_cfg.disk_ejected = disk_ejected;
+    s_cfg.serial_tx = scc_tx;
     if (!mac_init(&s_cfg)) {
         emu_set_message("The ROM could not be prepared: see the log.");
         return false;
@@ -559,7 +633,7 @@ static const emu_machine_t machine = {
     .reserve_memory = reserve_memory,
     .start = start,
     .reset = mac_reset,
-    .run_frame = mac_run_frame,
+    .run_frame = run_frame,
     .halted = halted,
     .screen_mode = screen_mode,
     .screen_signature = mac_screen_signature,
