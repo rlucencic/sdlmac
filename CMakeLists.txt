@@ -30,7 +30,8 @@ target_include_directories(sdlmac PRIVATE
     src
     "${ESP32MAC_DIR}/components/macintosh/include"
     "${ESP32MAC_DIR}/components/macintosh")
-sdlemu_add_cores(sdlmac musashi diskspace)
+target_compile_definitions(sdlmac PRIVATE MAC_SCSI)
+sdlemu_add_cores(sdlmac musashi diskspace scsi)
 # The web page's converters: StuffIt, Compact Pro, BinHex, MacBinary to HFS
 # images (esp32mac's main/web/macfiles.js, LGPL: its COPYING.LGPL)
 sdlemu_embed(sdlmac "${ESP32MAC_DIR}/main/web/macfiles.js" macfiles_js)

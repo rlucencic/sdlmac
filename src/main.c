@@ -12,6 +12,10 @@
 #include <time.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include "emu/log.h"
 #include "emu/console.h"
 #include "emu/emu.h"
@@ -76,6 +80,97 @@ static void every_second(void)
         s_pram_dirty = false;
         settings_save_pram(s_pram);
     }
+    if (mac_scsi_dirty()) {
+        mac_scsi_flush();
+    }
+}
+
+/* ---- LocalTalk (LLAP over UDP, default 127.0.0.1:2336; MAC_LT_PORT / MAC_LT_PEER) ---- */
+static int s_lt_fd = -1;
+static struct sockaddr_in s_lt_peer;
+static bool s_lt_opened;
+
+static void lt_open(void)
+{
+    if (s_lt_opened) {
+        return;
+    }
+    s_lt_opened = true;
+    int port = 2336, peer_port = 2336;
+    const char *env_port = getenv("MAC_LT_PORT");
+    if (env_port && atoi(env_port) > 0) {
+        port = atoi(env_port);
+    }
+    char peer_host[64] = "127.0.0.1";
+    const char *env_peer = getenv("MAC_LT_PEER");
+    if (env_peer && *env_peer) {
+        const char *colon = strchr(env_peer, ':');
+        if (colon) {
+            size_t len = (size_t)(colon - env_peer);
+            if (len < sizeof(peer_host)) {
+                memcpy(peer_host, env_peer, len);
+                peer_host[len] = '\0';
+            }
+            if (atoi(colon + 1) > 0) {
+                peer_port = atoi(colon + 1);
+            }
+        } else {
+            snprintf(peer_host, sizeof(peer_host), "%s", env_peer);
+        }
+    }
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) {
+        return;
+    }
+    int reuse = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) {
+        fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    }
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)port);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return;
+    }
+    memset(&s_lt_peer, 0, sizeof(s_lt_peer));
+    s_lt_peer.sin_family = AF_INET;
+    s_lt_peer.sin_port = htons((uint16_t)peer_port);
+    inet_pton(AF_INET, peer_host, &s_lt_peer.sin_addr);
+    s_lt_fd = fd;
+}
+
+static void lt_tx(const uint8_t *frame, int len)
+{
+    if (s_lt_fd >= 0 && frame && len >= 3) {
+        (void)sendto(s_lt_fd, frame, (size_t)len, 0, (const struct sockaddr *)&s_lt_peer, sizeof(s_lt_peer));
+    }
+}
+
+static void lt_poll(void)
+{
+    lt_open();
+    if (s_lt_fd < 0) {
+        return;
+    }
+    uint8_t buf[608];
+    ssize_t n = recvfrom(s_lt_fd, buf, sizeof(buf), 0, NULL, NULL);
+    if (n >= 3) {
+        mac_localtalk_receive(buf, (int)n);
+    }
+}
+
+static void lt_close(void)
+{
+    if (s_lt_fd >= 0) {
+        close(s_lt_fd);
+        s_lt_fd = -1;
+    }
+    s_lt_opened = false;
 }
 
 /* ---- Z8530 SCC serial over TCP: Modem (ch 1) -> 2330, Printer (ch 0) -> 2331 ---- */
@@ -146,13 +241,16 @@ static void scc_close(void)
 static void run_frame(void)
 {
     scc_poll();
+    lt_poll();
     mac_run_frame();
 }
 
-static void shutdown(void)
+static void on_shutdown(void)
 {
     every_second();
+    mac_scsi_flush();
     scc_close();
+    lt_close();
 }
 
 static void disk_ejected(int drive)
@@ -190,6 +288,7 @@ static bool start(void)
     s_cfg.pram_changed = pram_changed;
     s_cfg.disk_ejected = disk_ejected;
     s_cfg.serial_tx = scc_tx;
+    s_cfg.localtalk_tx = lt_tx;
     if (!mac_init(&s_cfg)) {
         emu_set_message("The ROM could not be prepared: see the log.");
         return false;
@@ -355,10 +454,13 @@ static const emu_choice_t choices[] = {
 
 /* ---- Disks ---- */
 
+#define DRIVE_SCSI  MAC_DRIVES
+#define DRIVES      (MAC_DRIVES + 1)
+
 static const char *const extensions[] = {
     ".dsk", ".img", ".image", ".dc42", ".woz", ".hfv", ".hda", ".iso", ".toast", NULL,
 };
-static const char *const drive_names[] = { "Drive 1", "Drive 2", "Drive 3" };
+static const char *const drive_names[DRIVES] = { "Drive 1", "Drive 2", "Drive 3", "SCSI 0" };
 static const disks_size_t sizes[] = {
     { 800 * 1024, "800 KB floppy" },
     { 1440 * 1024, "1.4 MB floppy" },
@@ -367,24 +469,48 @@ static const disks_size_t sizes[] = {
     { 500 * 1024 * 1024, "500 MB hard disk" },
 };
 
+static bool disk_insert(int drive, const char *path)
+{
+    return drive == DRIVE_SCSI ? mac_scsi_insert(path) : mac_disk_insert(drive, path);
+}
+
+static void disk_eject(int drive)
+{
+    if (drive == DRIVE_SCSI) {
+        mac_scsi_eject();
+    } else {
+        mac_disk_eject(drive);
+    }
+}
+
+static const char *disk_path(int drive)
+{
+    return drive == DRIVE_SCSI ? mac_scsi_path() : mac_disk_path(drive);
+}
+
+static bool disk_write_protected(int drive)
+{
+    return drive == DRIVE_SCSI ? false : mac_disk_write_protected(drive);
+}
+
 static const disks_config_t disks = {
     .folder = "mac",
     .extensions = extensions,
-    .description = "Disk images (.DSK, .IMG, .IMAGE, .HFV, .ISO)",
+    .description = "Disk images (.DSK, .IMG, .IMAGE, .HFV, .ISO; SCSI 0 for HD SC Setup)",
     .title = "Disks",
     .button = "Disks",
     .nvs_namespace = "disks",
-    .drives = MAC_DRIVES,
+    .drives = DRIVES,
     .drive_names = drive_names,
     .new_prefix = "BLANK",
     .new_extension = ".dsk",
     .sizes = sizes,
     .size_count = sizeof(sizes) / sizeof(sizes[0]),
     .max_upload = 2000ull * 1024 * 1024,
-    .insert = mac_disk_insert,
-    .eject = mac_disk_eject,
-    .path = mac_disk_path,
-    .write_protected = mac_disk_write_protected,
+    .insert = disk_insert,
+    .eject = disk_eject,
+    .path = disk_path,
+    .write_protected = disk_write_protected,
     .create = mac_disk_create,
 };
 
@@ -508,9 +634,10 @@ static void status_rows(emu_json_t *j)
     }
     emu_json_row(j, "Clock", text);
 
-    emu_json_row(j, "Disks", "Drives 1-3 through our .Sony driver (.Disk over 1.4 MB): raw, Disk Copy 4.2 and "
-                 "partitioned images; CDs read-only");
-    emu_json_row(j, "Ports", "SCSI: no devices; serial ports (SCC): no data; floppy drives (IWM): images instead");
+    emu_json_row(j, "Disks", "Drives 1-3 through our .Sony driver (.Disk over 1.4 MB): raw, Disk Copy 4.2, WOZ and "
+                 "partitioned images; SCSI 0: real NCR 5380 SCSI disk (APPLE HD SC 40)");
+    emu_json_row(j, "Ports", "SCSI: NCR 5380 (ID 0); SCC serial: Modem TCP 2330, Printer TCP 2331; "
+                 "LocalTalk: SDLC over UDP 2336");
 }
 
 static void status(emu_json_t *j, int section)
@@ -529,6 +656,15 @@ static void status(emu_json_t *j, int section)
         mac_disk_space(d, &free_bytes, &size);
         emu_json_drive_space(j, drive_names[d], name, mac_disk_write_protected(d), ds.light == d,
                              ds.reads[d], ds.writes[d], name ? text : NULL, free_bytes, size);
+    }
+    {
+        const char *name = disks_name(DRIVE_SCSI);
+        uint32_t reads = 0, writes = 0;
+        bool active = false;
+        mac_scsi_status(&reads, &writes, &active);
+        size_text(text, sizeof(text), mac_scsi_size());
+        emu_json_drive_space(j, drive_names[DRIVE_SCSI], name, false, active, reads, writes,
+                             name ? text : NULL, 0, 0);
     }
 }
 
@@ -655,7 +791,7 @@ static const emu_machine_t machine = {
     .console_command = console_command,
     .typing = mac_typing,
     .every_second = every_second,
-    .shutdown = shutdown,
+    .shutdown = on_shutdown,
 };
 
 int main(int argc, char **argv)
