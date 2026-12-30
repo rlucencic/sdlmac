@@ -356,7 +356,7 @@ static const emu_choice_t choices[] = {
 /* ---- Disks ---- */
 
 static const char *const extensions[] = {
-    ".dsk", ".img", ".image", ".dc42", ".hfv", ".hda", ".iso", ".toast", NULL,
+    ".dsk", ".img", ".image", ".dc42", ".woz", ".hfv", ".hda", ".iso", ".toast", NULL,
 };
 static const char *const drive_names[] = { "Drive 1", "Drive 2", "Drive 3" };
 static const disks_size_t sizes[] = {
