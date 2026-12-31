@@ -12,10 +12,12 @@
 #include <time.h>
 #include <string.h>
 #include <unistd.h>
+#ifndef _WIN32
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#endif
 #include "emu/log.h"
 #include "emu/console.h"
 #include "emu/emu.h"
@@ -86,6 +88,7 @@ static void every_second(void)
 }
 
 /* ---- LocalTalk (LLAP over UDP, default 127.0.0.1:2336; MAC_LT_PORT / MAC_LT_PEER) ---- */
+#ifndef _WIN32
 static int s_lt_fd = -1;
 static struct sockaddr_in s_lt_peer;
 static bool s_lt_opened;
@@ -172,6 +175,11 @@ static void lt_close(void)
     }
     s_lt_opened = false;
 }
+#else
+static void lt_tx(const uint8_t *frame, int len) { (void)frame; (void)len; }
+static void lt_poll(void) {}
+static void lt_close(void) {}
+#endif
 
 /* ---- Z8530 SCC serial over TCP: Modem (ch 1) -> 2330, Printer (ch 0) -> 2331 ---- */
 static struct {
